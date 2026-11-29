@@ -226,6 +226,11 @@ void task(void*) {
             need_active = true;  // every session starts with names
         }
         tick_if_due();
+        // A request can only be meant for us once monitor_begin() has marked us
+        // as scanning, so anything left in the flag now is stale: an acquirer
+        // that saw us scanning but called on_preempt() only after our
+        // monitor_end(). Left set, it would cut the next window short for nothing.
+        g_preempt_req.store(false);
         if (!job::monitor_begin()) {
             g_radio.store(RadioState::Busy);
             need_active = true;  // every resume too
@@ -241,7 +246,6 @@ void task(void*) {
             tick_if_due();
         }
         job::monitor_end();  // the radio is free for whoever preempted us
-        g_preempt_req.store(false);  // after: no new request can come once we're not scanning
         g_radio.store(RadioState::Busy);
         need_active = true;
     }

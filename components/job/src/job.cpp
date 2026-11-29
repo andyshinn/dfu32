@@ -483,6 +483,7 @@ void job_task(void*) {
             g_machine = Machine{};
         }
         g_holder = nullptr;
+        g_holder_radio = false;
     }
 }
 
@@ -552,6 +553,7 @@ SubmitResult submit(std::unique_ptr<Request> q, std::string& why, uint32_t& job_
         delete raw;
         std::lock_guard<std::mutex> lk(g_mu);
         g_holder = nullptr;
+        g_holder_radio = false;
         g_machine = Machine{};
         g_snap.state = State::Idle;
         why = "job queue full";
