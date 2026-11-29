@@ -1422,6 +1422,14 @@ esp_err_t h_root(httpd_req_t* req) {
     return httpd_resp_send(req, reinterpret_cast<const char*>(ui_gz_start), ui_gz_end - ui_gz_start);
 }
 
+// Browsers ask for /favicon.ico on every page. There is no icon, but answering
+// it here keeps httpd from logging a 404 warning pair for each one.
+esp_err_t h_favicon(httpd_req_t* req) {
+    httpd_resp_set_status(req, "204 No Content");
+    httpd_resp_set_hdr(req, "Cache-Control", "max-age=86400");
+    return httpd_resp_send(req, nullptr, 0);
+}
+
 }  // namespace
 
 bool claimed() {
@@ -1468,6 +1476,11 @@ bool start() {
     root.method = HTTP_GET;
     root.handler = &h_root;
     httpd_register_uri_handler(g_server, &root);
+    httpd_uri_t favicon{};
+    favicon.uri = "/favicon.ico";
+    favicon.method = HTTP_GET;
+    favicon.handler = &h_favicon;
+    httpd_register_uri_handler(g_server, &favicon);
     // Captive portal (SPEC.md §9.5): unknown paths on the AP redirect to the UI. An error
     // handler rather than a "/*" URI, so it takes no handler slot.
     httpd_register_err_handler(g_server, HTTPD_404_NOT_FOUND, &h_not_found);
