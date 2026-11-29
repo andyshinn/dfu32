@@ -1437,6 +1437,31 @@ bool claimed() {
     return g_claimed;
 }
 
+TokenCheck check_token(std::string_view token) {
+    std::array<uint8_t, 32> want{};
+    {
+        std::lock_guard<std::mutex> lk(g_auth_mu);
+        if (!g_claimed) return TokenCheck::NotSet;
+        if (!g_throttle.try_attempt(now_ms())) return TokenCheck::Throttled;
+        want = g_token_hash;
+    }
+    std::array<uint8_t, 32> got{};
+    if (!token.empty() && sha256(token, got) && ct_equal(got, want)) return TokenCheck::Ok;
+    std::lock_guard<std::mutex> lk(g_auth_mu);
+    g_throttle.record_failure(now_ms());
+    return TokenCheck::Wrong;
+}
+
+bool auth_attempt_allowed() {
+    std::lock_guard<std::mutex> lk(g_auth_mu);
+    return g_throttle.try_attempt(now_ms());
+}
+
+void record_auth_failure() {
+    std::lock_guard<std::mutex> lk(g_auth_mu);
+    g_throttle.record_failure(now_ms());
+}
+
 std::string rotate_token() {
     std::string token;
     issue_token(token);

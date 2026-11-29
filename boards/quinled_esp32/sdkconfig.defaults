@@ -29,3 +29,9 @@ CONFIG_DFU32_STATUS_LED_GPIO=2
 # Boot button: a strapping pin, like the Feather S3's BOOT. A long-press only
 # counts once the app is running.
 CONFIG_DFU32_BUTTON_GPIO=0
+
+# SSH console (SPEC.md §10.5): the 8 MB+ profiles only. Sockets: the SSH
+# listener, its one session and a refused second connection, on top of the
+# 10 that httpd takes.
+CONFIG_DFU32_SSH=y
+CONFIG_LWIP_MAX_SOCKETS=13

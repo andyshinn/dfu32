@@ -1,0 +1,6 @@
+## SSH console (SPEC.md §10.5): upstream libssh as an ESP-IDF component,
+## pinned like esp-nimble-cpp. LGPL-2.1 (SPEC.md §16). mDNS for _ssh._tcp.
+dependencies:
+  idf: "~6.1.0"
+  david-cermak/libssh: "0.12.2"
+  espressif/mdns: "^1.10.0"
