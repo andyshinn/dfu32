@@ -300,7 +300,7 @@ A failure *before* START (scan, connect, buttonless, identify) doesn't touch the
 
 ## 7. Orchestrator (job state machine)
 
-There is one job at a time, globally. While a job is active, scan, stage and flash requests get `409 Busy`, and so do target `PUT`/`DELETE`, `POST /targets/{id}/default` and the console's BLE and staging commands (they share one device-wide lease, `components/job`). The live BLE monitor (§10.4) is the exception: it holds the lease as a preemptible holder and hands it over instead of causing a `409`.
+There is one job at a time, globally. While a job is active, scan, stage and flash requests get `409 Busy`, and so do target `PUT`/`DELETE`, `POST /targets/{id}/default` and the console's BLE and staging commands (they share one device-wide lease, `components/job`). The live BLE monitor (§10.4) is the exception: it scans without holding the lease, and whatever takes the lease for the radio stops it first, so it never causes a `409`.
 
 ```mermaid
 stateDiagram-v2
@@ -837,7 +837,9 @@ Implemented in M4b as one file, `components/api/ui/index.html` (vanilla JS and C
 
 v1 has no MQTT (the later milestone uses `espressif/mqtt`, §4.1). HA can use `rest` sensors on `/api/v1/status` and `rest_command` for check, stage and flash. A later milestone adds MQTT with HA discovery: an `update` entity, a state sensor, a progress sensor, and a Flash button.
 
-### 10.4 Live BLE signal monitor (specified, not yet implemented)
+### 10.4 Live BLE signal monitor
+
+Status: the table (`dfu32_core/ble_monitor`), the runtime (`components/monitor`) and the console `monitor` are implemented; the HTTP API (§10.4.4) and the web UI (§10.4.5) are next.
 
 A live, once-a-second view of nearby BLE advertisers and their signal strength, like the device picker in Nordic's phone DFU app, on all three interfaces: the console, the web UI and the HTTP API. The RSSI is measured by DFU32's own radio, so it shows the link that will carry the flash, which a phone can't. It has two jobs:
 
@@ -856,12 +858,12 @@ The one-shot scan (`POST /api/v1/ble/scan`, console `scan`) stays as it is: `too
 
 #### 10.4.2 Radio, lease and jobs (the monitor yields)
 
-- The monitor holds the device-wide BLE lease (§7) as the **preemptible** holder `monitor`. Any other acquirer that needs the radio or the staging partition (a job, a console flash/probe/scan, `POST /ble/scan`, `check`, firmware upload, Improv BLE, factory reset) **takes the lease from it** instead of getting `409`: the monitor stops its scan and hands over. The monitor never causes a `409` for anything else.
-- **Config writes don't preempt it.** Target `PUT`/`DELETE` (lease holder `config` today) don't use the radio, so when the monitor is the only holder they go ahead without stopping it. They are still refused while a job or another real holder has the lease, as now. So **Use as target**, the UI's most common action here, adds no latency and doesn't flip viewers to `busy`.
-- **The monitor follows target changes.** A target `PUT`/`DELETE` (API or console) tells the monitor, which re-pins at once: entries already in the table for the new app MAC or MAC+1 merge into the pinned row with their history, and the old target's entries become ordinary rows.
+- The monitor is **not a lease holder** (`job::holder()` never names it). Before each scan window it asks `job::monitor_begin()`, which says yes while nobody holds the device-wide lease (§7) for the radio, and from then on any acquirer that needs the radio or the staging partition (a job, a console flash/probe/scan, `POST /ble/scan`, `check`, firmware upload, Improv BLE, factory reset) **preempts** it: `job::try_acquire` (or a job's submit) takes the lease, asks the monitor to stop, and waits until it has (`job::monitor_end()`, at most about 2 s) before returning. The acquirer never gets `409` because of the monitor, and the monitor never causes a `409` for anything else.
+- **Config writes don't preempt it.** Target `PUT`/`DELETE` and `POST /targets/{id}/default` (and the console's `target` changes) take the lease as holder `config` with `job::Uses::Config`: they don't use the radio, so they go ahead without stopping the monitor, and the monitor keeps scanning while they hold it. They are still refused while a job or another real holder has the lease, as now. So **Use as target**, the UI's most common action here, adds no latency and doesn't flip viewers to `busy`.
+- **The monitor follows target changes.** Every target write bumps `config::targets_generation()`; the monitor checks it on each 1 s tick and re-pins the default target: entries already in the table for the new app MAC or MAC+1 merge into the pinned row with their history, and the old target's entries become ordinary rows.
 - While another holder has the lease, viewers keep their connection and get snapshots with `"state":"busy"` and `"holder":"job"` (or `console`, `improv`, …). When the lease is free again and viewers remain, the monitor resumes by itself.
-- **Job feed:** while a job is searching for the target (AWAITING_TARGET, the bootloader re-scan after the buttonless jump, the 30 s retry scans), the job's own scan callbacks also update the monitor table, and snapshots say `"state":"job_scan"`. Those scans are passive (see `find_target` in `dfu_ble`), so they bring RSSI but no names; names come from the name cache below. A device first seen during a job scan stays nameless until the monitor's next active window. That is a real cost for picking a target, so the UI says "names appear after the job" rather than showing a bare blank. During DFU_RUNNING proper nothing updates, and entries age out as below.
-- **Scan cycle:** the monitor alternates 2 s **active** windows (for names from scan responses) with **passive** windows. Every session, and every resume after a preemption, **starts** with an active window, so the first snapshots already have names. After that the passive window lasts 28 s, or 8 s while any visible entry still has no name (so a new scan-response-only device gets its name within about 10 s). It never calls `stop()` during an active window, because esp-nimble-cpp 2.6.0 crashed when an active scan was stopped while the host task was handling a report (the reason `find_target` scans passively). A preemption that arrives during an active window waits for it to end (≤ 2 s). A preemption during a passive window stops at once. Duplicate filtering is off (repeat adverts carry the RSSI updates), and NimBLE keeps no result list of its own (`setMaxResults(0)`): the callbacks update DFU32's table directly.
+- **Job feed:** while a job is searching for the target (AWAITING_TARGET, the bootloader re-scan after the buttonless jump, the 30 s retry scans), the job's own scan callbacks also update the monitor table, and snapshots say `"state":"job_scan"`. The same goes for a console `flash`, `probe` or `blreset` target search (with `"holder":"console"`); the one-shot scan doesn't feed it. While the monitor has viewers, the target search turns duplicate filtering off so every advert reaches the table, not just the first one per device. Those scans are passive (see `find_target` in `dfu_ble`), so they bring RSSI but no names; names come from the name cache below. A device first seen during a job scan stays nameless until the monitor's next active window. That is a real cost for picking a target, so the UI says "names appear after the job" rather than showing a bare blank. During DFU_RUNNING proper nothing updates, and entries age out as below.
+- **Scan cycle:** the monitor alternates 2 s **active** windows (for names from scan responses) with **passive** windows. Every session, and every resume after a preemption, **starts** with an active window, so the first snapshots already have names. After that the passive window lasts 28 s, but ends after 8 s while a device that is not stale, has no name, and was first heard since the last active window is in the table (so a new scan-response-only device gets its name within about 10 s; one that still has none after its active window doesn't keep the cycle short). It never calls `stop()` during an active window, because esp-nimble-cpp 2.6.0 crashed when an active scan was stopped while the host task was handling a report (the reason `find_target` scans passively). A preemption that arrives during an active window waits for it to end (≤ 2 s). A preemption during a passive window stops at once. Duplicate filtering is off (repeat adverts carry the RSSI updates), and NimBLE keeps no result list of its own (`setMaxResults(0)`): the callbacks update DFU32's table directly.
 - No LED pattern of its own; WiFi stays up (software coex, as in AWAITING_TARGET).
 
 #### 10.4.3 Device table, smoothing and filters
@@ -871,7 +873,7 @@ The table logic is pure and host-tested (`dfu32_core/ble_monitor.hpp`): updates,
 - **Name cache:** names live in a separate address → name cache of 128 entries (least recently heard evicted first), kept for the life of the boot and not cleared with the table. An entry that ages out and comes back, or is seen only by a passive job scan, shows its name at once.
 - **64 slots** (in PSRAM). When the table is full, a new device takes the slot of the weakest **stale** entry. If none is stale, it replaces the weakest entry by smoothed RSSI, but only when it is itself stronger; otherwise it is ignored. The target (and MAC+1) is always accepted and never evicted. Names are capped at 31 bytes.
 - Per device: the latest RSSI; a **smoothed** RSSI, a time-weighted EMA with a 5 s time constant (`α = 1 − e^(−Δt/5 s)`), so irregular advert rates don't skew it; **min/max** since the device entered the table; advert count; time since last seen; address and type; name; connectable; the `dfu` guess and target match as in the scan result (§10.1).
-- **Stale:** not seen for 10 s, so it shows greyed out. Dropped after 30 s.
+- **Stale:** not seen for 10 s, so it shows greyed out. Dropped after 30 s, except the pinned target: it stays, greyed, with its age growing, until the session ends, so "last heard 3 min ago" is still on screen when placing the box.
 - **Bars** (0–4, from the smoothed value; the console and the UI share them): ≥ −60 dBm 4, ≥ −70 3, ≥ −80 2, ≥ −90 1, otherwise 0. The thresholds are to be calibrated on the bench (OPEN_QUESTIONS).
 - **Filters are on by default, each can be turned off, and one switch turns them all off.** The pinned target is shown whatever the filters say.
 
@@ -905,6 +907,7 @@ Snapshot line (pretty-printed here; on the wire it is one line):
   "state": "scanning",             // scanning | job_scan | busy | stopped
   "holder": null,                  // lease holder while busy: "job", "console", "improv", …
   "reason": null,                  // with state=stopped: "time_limit" | "auth" | "shutdown"
+  "target": {"id": "attic-repeater", "mac": "C2:4E:11:9A:03:7F"},  // the configured target, heard or not; null if none
   "filters": {"dfu_only": true, "min_rssi": -90, "match": null},
   "hidden": 12,                    // devices left out by the filters
   "devices": [
@@ -939,7 +942,9 @@ monitor [--any] [--min-rssi <dBm>|off] [--match <text>] [--all] [--plain]
 
 - Prints a refreshed table every second until Ctrl-C, like `top`: clear-and-home ANSI escapes, then the table, with the pinned target first and marked. Columns: bars, smoothed dBm, latest, min/max, last seen, type, DFU guess, address, name. A footer shows the active filters, how many devices they hid, and the state (`scanning`, or `radio busy: job DFU_RUNNING`).
 - The filter defaults and switches are the same as the API's (§10.4.3).
-- `--plain` drops the escapes and prints a timestamped block each second, one line per device, for logging or parsing.
+- `--plain` drops the escapes and prints a timestamped block each second, one line per device (`key=value` fields, the name quoted), for logging or parsing. A terminal that didn't answer the console's status query (no escape sequences) always gets `--plain`.
+- Live log output is paused while the table redraws (lines still go to the ring, `logs`); `--plain` keeps it.
+- Ctrl+C stops the command only. It is a viewer, not a lease holder, so it never aborts a job that started meanwhile; the table then shows that job's scan or "radio busy: job DFU_RUNNING".
 - While it runs, the REPL is busy, as with any long command, so Improv Serial frames aren't answered. A terminal and the installer page can't share the port anyway.
 
 ---

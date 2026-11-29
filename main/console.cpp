@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
-// Bench console (USB serial): target, wifi, check, stage, scan, staged, probe,
-// flash, runs, run, logs, blreset, job, token, improv, ap. The HTTP API and the web UI (M4)
+// Bench console (USB serial): target, wifi, check, stage, scan, monitor, staged,
+// probe, flash, runs, run, logs, blreset, job, token, improv, ap. The HTTP API and the web UI (M4)
 // cover the same ground; the console stays as a debug tool. Commands that use
 // BLE or the staging partition take the job lease, so they can't run while an
 // API job does (and vice versa). The target commands act on the default
@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -36,6 +37,7 @@
 #include "fetch/fetch.hpp"
 #include "improv/improv.hpp"
 #include "job/job.hpp"
+#include "monitor/monitor.hpp"
 #include "net/net.hpp"
 #include "dfu_proto/protocol.hpp"
 #include "dfu_proto/retry.hpp"
@@ -67,10 +69,13 @@ constexpr const char* TAG = "console";
 // Other keys typed meanwhile are discarded so they don't run as a command
 // afterwards. Construct it on the command's stack; the destructor stops the
 // watcher before the REPL reads input again.
+//
+// With `stop`, Ctrl+C only sets that flag: for a command that just watches
+// (`monitor`), which must never abort a job running alongside it.
 class AbortOnCtrlC {
 public:
-    AbortOnCtrlC() {
-        ble::clear_abort();
+    explicit AbortOnCtrlC(std::atomic<bool>* stop = nullptr) : stop_flag_(stop) {
+        if (stop_flag_ == nullptr) ble::clear_abort();
         done_ = xSemaphoreCreateBinary();
         if (done_ == nullptr || xTaskCreate(&AbortOnCtrlC::run, "ctrl_c", 3072, this, uxTaskPriorityGet(nullptr),
                                             nullptr) != pdPASS) {
@@ -79,9 +84,10 @@ public:
             done_ = nullptr;
             return;
         }
-        std::printf("(Ctrl+C to abort)\n");
+        std::printf(stop_flag_ != nullptr ? "(Ctrl+C to stop)\n" : "(Ctrl+C to abort)\n");
         std::fflush(stdout);
     }
+    bool started() const { return done_ != nullptr; }
     ~AbortOnCtrlC() {
         if (done_ != nullptr) {
             stop_.store(true);
@@ -108,8 +114,12 @@ private:
             const size_t n = console_io::read(buf, sizeof(buf), pdMS_TO_TICKS(50));
             if (n == 0) continue;
             if (!announced && only_abort_keys(buf, n)) {
-                ESP_LOGW(TAG, "abort requested from the console; stopping at the next safe point");
-                ble::request_abort();
+                if (self->stop_flag_ != nullptr) {
+                    self->stop_flag_->store(true);
+                } else {
+                    ESP_LOGW(TAG, "abort requested from the console; stopping at the next safe point");
+                    ble::request_abort();
+                }
                 announced = true;
             }
         }
@@ -117,6 +127,7 @@ private:
         vTaskDelete(nullptr);
     }
 
+    std::atomic<bool>* stop_flag_ = nullptr;
     SemaphoreHandle_t done_ = nullptr;
     std::atomic<bool> stop_{false};
 };
@@ -308,7 +319,7 @@ int cmd_target(int argc, char** argv) {
     // PUT could both pick the same free slot and one target would be lost.
     std::optional<job::Lease> lease;
     if (!read_only) {
-        lease.emplace("config");
+        lease.emplace("config", job::Uses::Config);
         if (!acquire(*lease)) return 1;
     }
     TargetTable table;
@@ -895,6 +906,85 @@ int cmd_logs(int argc, char** argv) {
     return 0;
 }
 
+// The terminal answered the status query (see terminal_answers()): it takes
+// escape sequences, so `monitor` can redraw in place.
+std::atomic<bool> g_smart_terminal{false};
+
+/// What the monitor is doing, for its footer.
+std::string monitor_state_text(const monitor::Meta& m) {
+    const std::string_view state = m.state != nullptr ? m.state : "scanning";
+    if (state == "scanning") return "scanning";
+    std::string holder = m.holder != nullptr ? m.holder : "another task";
+    if (holder == "job") holder = std::string("job ") + job::to_string(job::snapshot().state);
+    if (state == "job_scan") return "showing the scan of " + holder + " (names appear after it)";
+    return "radio busy: " + holder;
+}
+
+std::string monitor_stamp() {
+    const std::time_t t = std::time(nullptr);
+    char buf[32];
+    if (t > 1700000000) {  // the clock is set (NTP)
+        std::tm tm{};
+        localtime_r(&t, &tm);
+        std::strftime(buf, sizeof(buf), "%H:%M:%S", &tm);
+    } else {
+        std::snprintf(buf, sizeof(buf), "up %" PRIu32 "s", uptime_s());
+    }
+    return buf;
+}
+
+// SPEC.md §10.4.6. A viewer of the shared monitor: it doesn't take the lease,
+// so a job (from the API) can start meanwhile; the table then shows that job's
+// scan or "radio busy". Ctrl+C stops the command and nothing else.
+int cmd_monitor(int argc, char** argv) {
+    std::vector<std::string_view> args;
+    for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
+    monitor::Filters filters;
+    bool plain = false;
+    if (const std::string e = monitor::parse_console_args(args, filters, plain); !e.empty()) {
+        std::printf("%s\nUse: monitor [--any] [--min-rssi <dBm>|off] [--match <text>] [--all] [--plain]\n", e.c_str());
+        return 1;
+    }
+    // Without escape sequences, redrawing in place would just scroll garbage.
+    if (!g_smart_terminal.load()) plain = true;
+    std::atomic<bool> stop{false};
+    AbortOnCtrlC watch(&stop);
+    if (!watch.started()) {
+        std::printf("Can't watch for Ctrl+C, so `monitor` won't start (it runs until Ctrl+C).\n");
+        return 1;
+    }
+    // Live log lines would land in the middle of the redrawn table; they still
+    // go to the ring (`logs`). --plain keeps them: it is a log anyway.
+    if (!plain) runlog::idf::log_console_output(false);
+    monitor::Viewer viewer;
+    uint32_t seq = 0;
+    while (!stop.load()) {
+        seq = monitor::wait_tick(seq, 1500);
+        if (stop.load()) break;
+        const monitor::Snapshot snap = monitor::snapshot(filters);
+        const std::string state = monitor_state_text(snap.meta);
+        std::string out;
+        if (plain) {
+            out = monitor::console_plain(snap.view, monitor_stamp(), state);
+        } else {
+            out = "\x1b[H\x1b[2J";  // home, clear screen
+            out += "DFU32 BLE monitor  " + monitor_stamp();
+            if (snap.meta.target_mac) {
+                out += "  target " + snap.meta.target_id + " " + monitor::addr_str(*snap.meta.target_mac);
+                if (snap.view.rows.empty() || !snap.view.rows.front().pinned) out += " (not heard yet)";
+            } else {
+                out += "  no target set";
+            }
+            out += "  (Ctrl+C to stop)\n\n";
+            out += monitor::console_table(snap.view, filters, state);
+        }
+        std::fwrite(out.data(), 1, out.size(), stdout);
+        std::fflush(stdout);
+    }
+    std::printf("Monitor stopped.\n");
+    return 0;
+}
+
 int cmd_blreset(int argc, char** argv) {
     ble::Mac mac;
     if (!require_target(mac)) return 1;
@@ -1176,6 +1266,7 @@ bool terminal_answers() {
 
 void repl_task(void*) {
     const bool smart = terminal_answers();
+    g_smart_terminal.store(smart);
     if (!smart) linenoiseSetDumbMode(1);
     const char* prompt = smart ? kPromptColor : kPromptPlain;
     std::printf("\nType 'help' to get the list of commands.\n"
@@ -1247,6 +1338,10 @@ void start_console(void (*on_improv_start)()) {
     reg("stage", "Download, verify and stage the target's image from its manifest.", "[manifest-url] [--force]",
         &cmd_stage);
     reg("scan", "List BLE advertisers (address, type, RSSI, DFU service, name).", "[seconds]", &cmd_scan);
+    reg("monitor",
+        "Live BLE signal monitor: nearby advertisers with smoothed RSSI, the target pinned on top, refreshed every "
+        "second until Ctrl+C. Filters: DFU-looking and >= -90 dBm by default.",
+        "[--any] [--min-rssi <dBm>|off] [--match <text>] [--all] [--plain]", &cmd_monitor);
     reg("staged", "Show and verify the image in the staging partition.", nullptr, &cmd_staged);
     reg("probe",
         "Non-destructive link test: enter the bootloader, report MTU / packet size / PHY / bootloader version, "

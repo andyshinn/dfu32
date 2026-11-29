@@ -36,6 +36,10 @@ bool load_targets(TargetTable& out);
 /// leaves that key as it was.
 bool commit_targets(const TargetTable& table, const TargetWrites& w);
 
+/// Changes whenever commit_targets() or erase_all() runs, so a reader that
+/// caches the targets (the live BLE monitor's pinned target) can tell when
+/// to load them again.
+uint32_t targets_generation();
 /// Convenience lookups (each loads the table). `found` says whether such a
 /// target exists; they return false only when NVS can't be read.
 bool load_target(const std::string& id, TargetConfig& out, bool& found);

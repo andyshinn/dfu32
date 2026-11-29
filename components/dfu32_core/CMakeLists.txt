@@ -7,6 +7,7 @@
 set(DFU32_CORE_SRCS
     src/ap.cpp
     src/api_core.cpp
+    src/ble_monitor.cpp
     src/captive.cpp
     src/errors.cpp
     src/job.cpp

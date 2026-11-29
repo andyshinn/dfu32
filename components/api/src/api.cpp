@@ -524,7 +524,7 @@ esp_err_t h_target(httpd_req_t* req, const RouteMatch& m) {
     // Hold the device-wide lease while editing, so the target can't change
     // under a job, a console flash/probe or a scan (and a flash can't start
     // between this check and the save).
-    job::Lease lease("config");
+    job::Lease lease("config", job::Uses::Config);
     if (!lease.ok()) return send_error(req, "409 Conflict", "BUSY", busy_detail());
     TargetTable table;
     if (!config::load_targets(table)) return send_settings_unreadable(req);
@@ -564,7 +564,7 @@ esp_err_t h_target(httpd_req_t* req, const RouteMatch& m) {
 esp_err_t h_target_default(httpd_req_t* req, const RouteMatch& m) {
     // The same lease as PUT: a job or a console command must not see the
     // default change under it.
-    job::Lease lease("config");
+    job::Lease lease("config", job::Uses::Config);
     if (!lease.ok()) return send_error(req, "409 Conflict", "BUSY", busy_detail());
     TargetTable table;
     if (!config::load_targets(table)) return send_settings_unreadable(req);

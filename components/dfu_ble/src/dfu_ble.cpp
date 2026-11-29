@@ -43,6 +43,8 @@ constexpr uint32_t kBeatMs = 250;  // longest a wait goes without a heartbeat / 
 
 std::atomic<bool> g_abort{false};
 std::atomic<int64_t> g_last_beat_us{0};
+std::atomic<ReportFn> g_observer{nullptr};
+std::atomic<bool> g_search_reports_all{false};
 
 uint32_t now_ms() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
 
@@ -106,6 +108,42 @@ const NimBLEUUID& secure_dfu_uuid() {
     return u;
 }
 
+char lower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+
+bool contains_ci(const std::string& hay, const char* needle) {
+    const size_t n = std::strlen(needle);
+    for (size_t i = 0; i + n <= hay.size(); ++i) {
+        size_t k = 0;
+        while (k < n && lower(hay[i + k]) == lower(needle[k])) ++k;
+        if (k == n) return true;
+    }
+    return false;
+}
+
+bool ends_with_ci(const std::string& s, const char* suffix) {
+    const size_t n = std::strlen(suffix);
+    if (s.size() < n) return false;
+    for (size_t i = 0; i < n; ++i) {
+        if (lower(s[s.size() - n + i]) != lower(suffix[i])) return false;
+    }
+    return true;
+}
+
+/// Hands a report to the monitor's observer, if one is set.
+void report(const NimBLEAdvertisedDevice* dev, bool has_rssi) {
+    const ReportFn fn = g_observer.load();
+    if (fn == nullptr) return;
+    Report r;
+    r.mac = from_nimble(dev->getAddress());
+    r.rssi = dev->getRSSI();
+    r.has_rssi = has_rssi;
+    const std::string name = dev->haveName() ? dev->getName() : std::string();
+    r.name = name;
+    r.connectable = dev->isConnectable();
+    r.dfu_service = dev->isAdvertisingService(dfu_uuid());
+    fn(r);
+}
+
 class ScanCallbacks : public NimBLEScanCallbacks {
 public:
     // Target search by address only: the app MAC, or MAC+1 (bootloader after a
@@ -134,8 +172,18 @@ public:
     const Advert& notable(size_t i) const { return notable_[i]; }
     bool notable_secure(size_t i) const { return notable_secure_[i]; }
 
-    void onDiscovered(const NimBLEAdvertisedDevice* dev) override { consider(dev); }
-    void onResult(const NimBLEAdvertisedDevice* dev) override { consider(dev); }  // after scan response
+    // With duplicate filtering off, onDiscovered runs for every advert: that is
+    // the monitor's RSSI sample. onResult follows it (passive), or the scan
+    // response (active), so it only refreshes the name.
+    void onDiscovered(const NimBLEAdvertisedDevice* dev) override {
+        report(dev, true);
+        consider(dev);
+    }
+    void onResult(const NimBLEAdvertisedDevice* dev) override {  // after scan response
+        report(dev, false);
+        consider(dev);
+    }
+    bool searching() const { return searching_; }
 
     void onScanEnd(const NimBLEScanResults&, int) override {
         if (!searching_) return;
@@ -168,10 +216,11 @@ private:
     void note(const NimBLEAdvertisedDevice* dev, bool has_uuid) {
         const bool secure = dev->isAdvertisingService(secure_dfu_uuid());
         const std::string name = dev->haveName() ? dev->getName() : "";
-        const bool dfu_name = name.find("DFU") != std::string::npos || name.find("dfu") != std::string::npos;
+        // Case-insensitive, like api::classify_dfu (Nordic's default is "DfuTarg").
+        const bool dfu_name = contains_ci(name, "dfu");
         // MeshCore apps in `start ota` mode advertise as "<name>_OTA": one we don't
         // expect usually means `start ota` went to a different repeater.
-        const bool ota_name = name.size() > 4 && name.compare(name.size() - 4, 4, "_OTA") == 0;
+        const bool ota_name = name.size() > 4 && ends_with_ci(name, "_ota");
         if (!has_uuid && !secure && !dfu_name && !ota_name) return;
         const Mac m = from_nimble(dev->getAddress());
         const size_t n = notable_count();
@@ -214,6 +263,9 @@ bool find_target(const Mac& app, uint32_t timeout_ms, const char* what, Advert& 
     // scan from this task while the host task handles a report raced with it
     // (LoadProhibited in NimBLEScan::resetWaitingTimer, esp-nimble-cpp 2.6.0).
     scan->setActiveScan(false);
+    // Every advert while the monitor has viewers, so the job's scan keeps
+    // their RSSI moving; otherwise one report per device, as before.
+    scan->setDuplicateFilter(g_search_reports_all.load() ? 0 : 1);
     scan->clearResults();
     ESP_LOGI(TAG, "scanning up to %" PRIu32 " s for the %s at %s or MAC+1 %s", timeout_ms / 1000, what,
              app.str().c_str(), app.plus_one().str().c_str());
@@ -235,6 +287,7 @@ bool find_target(const Mac& app, uint32_t timeout_ms, const char* what, Advert& 
     } else {
         ESP_LOGE(TAG, "scan start failed");
     }
+    scan->setDuplicateFilter(1);
     g_scan_cb.disarm();
     vSemaphoreDelete(done);
     if (aborted && !ok) {
@@ -918,6 +971,37 @@ FlashReport flash(const Mac& app, dfu::IImageSource& image, uint32_t image_size,
     }
     r.total_ms = now_ms() - t0;
     return r;
+}
+
+void set_report_observer(ReportFn fn) { g_observer.store(fn); }
+
+void set_search_reports_all(bool all) { g_search_reports_all.store(all); }
+
+bool target_search_active() { return g_scan_cb.searching(); }
+
+bool monitor_scan_start(bool active, uint32_t duration_ms) {
+    NimBLEScan* s = NimBLEDevice::getScan();
+    s->setActiveScan(active);
+    s->setDuplicateFilter(0);  // repeat adverts carry the RSSI updates
+    s->setMaxResults(0);       // callbacks only: the monitor keeps its own table
+    if (!s->start(duration_ms, false, true)) {
+        ESP_LOGE(TAG, "monitor scan start failed");
+        monitor_scan_stop();
+        return false;
+    }
+    return true;
+}
+
+bool scan_running() { return NimBLEDevice::getScan()->isScanning(); }
+
+void monitor_scan_stop() {
+    NimBLEScan* s = NimBLEDevice::getScan();
+    if (s->isScanning()) s->stop();
+    // What init(), scan() and find_target() expect.
+    s->setMaxResults(0xFF);
+    s->setDuplicateFilter(1);
+    s->setActiveScan(true);
+    s->clearResults();
 }
 
 void request_abort() { g_abort.store(true); }

@@ -46,6 +46,9 @@ std::mutex g_mu;                 // guards everything below up to g_faults
 Machine g_machine;
 Snapshot g_snap;
 const char* g_holder = nullptr;
+bool g_holder_radio = false;     // g_holder needs the radio (Uses::Radio); a config write doesn't
+bool g_monitor_scanning = false; // the live monitor is scanning (monitor_begin() .. monitor_end())
+PreemptFn g_preempt = nullptr;
 uint32_t g_next_id = 0;
 Faults g_faults;
 int64_t g_stream_t0_us = 0;
@@ -483,11 +486,31 @@ void job_task(void*) {
     }
 }
 
+constexpr int64_t kPreemptWaitUs = 5LL * 1000000;  // an active window ends within 2 s; margin
+
+/// After taking the lease for the radio: stops the live monitor's scan and
+/// waits until it has (SPEC.md §10.4.2). Call without g_mu held.
+void preempt_monitor(PreemptFn fn) {
+    if (fn == nullptr) return;
+    fn();
+    const int64_t until = esp_timer_get_time() + kPreemptWaitUs;
+    while (esp_timer_get_time() < until) {
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            if (!g_monitor_scanning) return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    ESP_LOGW(TAG, "the BLE monitor didn't stop its scan in %lld s; going ahead",
+             static_cast<long long>(kPreemptWaitUs / 1000000));
+}
+
 SubmitResult submit(std::unique_ptr<Request> q, std::string& why, uint32_t& job_id) {
     if (g_queue == nullptr) {
         why = "job task not running";
         return SubmitResult::Invalid;
     }
+    PreemptFn preempt = nullptr;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         if (g_holder != nullptr) {
@@ -495,6 +518,8 @@ SubmitResult submit(std::unique_ptr<Request> q, std::string& why, uint32_t& job_
             return SubmitResult::Busy;
         }
         g_holder = "job";
+        g_holder_radio = true;
+        if (g_monitor_scanning) preempt = g_preempt;
         g_machine.reset();
         g_machine.start(q->kind, q->source);
         if (q->kind == Kind::Flash) {
@@ -521,6 +546,7 @@ SubmitResult submit(std::unique_ptr<Request> q, std::string& why, uint32_t& job_
     }
     ESP_LOGI(TAG, "evt=job id=%" PRIu32 " start kind=%s source=%s target=%s", job_id, to_string(q->kind),
              to_string(q->source), q->target.effective_id().c_str());
+    preempt_monitor(preempt);  // before the job can touch the radio
     Request* raw = q.release();
     if (xQueueSend(g_queue, &raw, 0) != pdTRUE) {  // can't happen: one job at a time
         delete raw;
@@ -561,16 +587,40 @@ bool init() {
     return true;
 }
 
-bool try_acquire(const char* who) {
-    std::lock_guard<std::mutex> lk(g_mu);
-    if (g_holder != nullptr) return false;
-    g_holder = who;
+bool try_acquire(const char* who, Uses uses) {
+    PreemptFn preempt = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_holder != nullptr) return false;
+        g_holder = who;
+        g_holder_radio = uses == Uses::Radio;
+        if (g_holder_radio && g_monitor_scanning) preempt = g_preempt;
+    }
+    preempt_monitor(preempt);
     return true;
 }
 
 void release() {
     std::lock_guard<std::mutex> lk(g_mu);
     g_holder = nullptr;
+    g_holder_radio = false;
+}
+
+void set_monitor_preempt(PreemptFn fn) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_preempt = fn;
+}
+
+bool monitor_begin() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_holder != nullptr && g_holder_radio) return false;
+    g_monitor_scanning = true;
+    return true;
+}
+
+void monitor_end() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_monitor_scanning = false;
 }
 
 const char* holder() {

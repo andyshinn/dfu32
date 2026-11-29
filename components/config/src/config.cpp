@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "config/config.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <mutex>
 #include <string>
@@ -99,8 +100,16 @@ bool load_targets(TargetTable& out) {
     return true;
 }
 
+static std::atomic<uint32_t> g_targets_gen{0};
+
+uint32_t targets_generation() { return g_targets_gen.load(); }
+
 bool commit_targets(const TargetTable& table, const TargetWrites& w) {
     if (w.empty()) return true;
+    // Bumped even if a write fails part-way: what is stored may have changed.
+    struct Bump {
+        ~Bump() { g_targets_gen.fetch_add(1); }
+    } bump;
     nvs_handle_t h;
     if (nvs_open(kNs, NVS_READWRITE, &h) != ESP_OK) return false;
     bool ok = true;
@@ -345,6 +354,7 @@ bool erase_all() {
     if (err != ESP_OK) return false;
     const bool ok = nvs_erase_all(h) == ESP_OK && nvs_commit(h) == ESP_OK;
     nvs_close(h);
+    g_targets_gen.fetch_add(1);
     return ok;
 }
 

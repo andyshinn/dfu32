@@ -24,6 +24,7 @@ idf_component_register(
         improv
         indicator
         job
+        monitor
         net
         nvs_flash
         runlog

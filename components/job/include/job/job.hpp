@@ -5,7 +5,9 @@
 //  - flash: (fetch or reuse) -> verify -> precheck -> arm and wait for the
 //    target -> radio handover -> DFU -> restore WiFi -> run record.
 // It also owns the device-wide "BLE / staging busy" lease, so the console and
-// the API's scan endpoint can't collide with a job (409 Busy).
+// the API's scan endpoint can't collide with a job (409 Busy). The live BLE
+// monitor (SPEC.md §10.4.2) is the exception: it scans without holding the
+// lease, and anything that takes the lease for the radio stops it first.
 #pragma once
 
 #include <cstdint>
@@ -24,17 +26,25 @@ bool init();
 
 // ---- busy lease ----------------------------------------------------------------------
 
+/// What a holder needs the lease for. Config writes (target PUT/DELETE, the
+/// default target) don't use the radio, so they leave the live monitor
+/// scanning (SPEC.md §10.4.2); everything else stops it.
+enum class Uses : uint8_t { Radio, Config };
+
 /// Takes the device-wide lease for work outside a job (console flash/stage/
-/// scan/probe, API scan). False if a job or another holder has it.
-bool try_acquire(const char* who);
+/// scan/probe, API scan). False if a job or another holder has it. With
+/// Uses::Radio, a running monitor scan is stopped before this returns (up to
+/// about 2 s, while an active scan window finishes).
+bool try_acquire(const char* who, Uses uses = Uses::Radio);
 void release();
-/// Current holder ("job", "console", "scan"), or nullptr when free.
+/// Current holder ("job", "console", "scan"), or nullptr when free. The
+/// monitor is never a holder.
 const char* holder();
 
 /// RAII form of try_acquire()/release().
 class Lease {
 public:
-    explicit Lease(const char* who) : ok_(try_acquire(who)) {}
+    explicit Lease(const char* who, Uses uses = Uses::Radio) : ok_(try_acquire(who, uses)) {}
     ~Lease() {
         if (ok_) release();
     }
@@ -48,6 +58,19 @@ public:
 private:
     bool ok_;
 };
+
+// ---- the live monitor's hold on the radio (SPEC.md §10.4.2) ----------------------------
+
+/// Asks the monitor to stop scanning; it must not block. The monitor then
+/// calls monitor_end() once its scan has stopped.
+using PreemptFn = void (*)();
+void set_monitor_preempt(PreemptFn fn);
+/// Called by the monitor before each scan window: true if the radio is free
+/// for it (no holder, or only a config write), and from then on an acquirer
+/// that needs the radio preempts it. False while another holder has it.
+bool monitor_begin();
+/// The monitor's scan has stopped (preempted, or the session ended).
+void monitor_end();
 
 // ---- jobs ----------------------------------------------------------------------------
 
