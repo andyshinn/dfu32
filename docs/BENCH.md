@@ -81,6 +81,8 @@ To pick the repeater from a list instead, run `scan` and look for the `*_OTA` na
 
 ### Live signal: `monitor` (SPEC §10.4)
 
+On the 8 MB boards only (Feather V2, N16R8, QuinLED ESP32, XIAO ESP32S3 and C5): the 4 MB Feather S3 and RAK11200 builds leave it out for space.
+
 `monitor` redraws a table every second until Ctrl+C: signal bars, smoothed dBm (5 s average), latest, min/max, last seen, address type, DFU guess (`app` for `*_OTA`, `boot` for a bootloader), address and name. The target is pinned on top and marked `*`. By default it shows only DFU-looking devices at −90 dBm or better; `--any`, `--min-rssi <dBm>|off`, `--match <text>` and `--all` change that, and `--plain` prints timestamped `key=value` lines for a log instead.
 
 Bench check (console):

@@ -256,8 +256,10 @@ extern "C" void app_main(void) {
         boot_failed("job orchestrator failed to start; refusing to mark this image valid");
         return;
     }
+#if CONFIG_DFU32_BLE_MONITOR
     // Idle until someone watches; not fatal (only the live monitor needs it).
     if (!dfu32::monitor::init()) ESP_LOGE(TAG, "BLE monitor failed to start");
+#endif
     // The API needs the network stack; without it the console still works.
     const bool api_ok = net_ok && dfu32::api::start();
     if (net_ok && !api_ok) ESP_LOGE(TAG, "HTTP API failed to start");

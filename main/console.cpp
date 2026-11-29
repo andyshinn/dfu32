@@ -51,6 +51,7 @@
 #include "freertos/task.h"
 #include "runlog/run_record.hpp"
 #include "runlog/runlog_idf.hpp"
+#include "sdkconfig.h"
 #include "staging/staging.hpp"
 
 namespace dfu32 {
@@ -910,6 +911,7 @@ int cmd_logs(int argc, char** argv) {
 // escape sequences, so `monitor` can redraw in place.
 std::atomic<bool> g_smart_terminal{false};
 
+#if CONFIG_DFU32_BLE_MONITOR
 /// What the monitor is doing, for its footer.
 std::string monitor_state_text(const monitor::Meta& m) {
     const std::string_view state = m.state != nullptr ? m.state : "scanning";
@@ -926,7 +928,8 @@ std::string monitor_stamp() {
     if (t > 1700000000) {  // the clock is set (NTP)
         std::tm tm{};
         localtime_r(&t, &tm);
-        std::strftime(buf, sizeof(buf), "%H:%M:%S", &tm);
+        // Not strftime: it pulls in about 4 KB of locale code (SPEC.md §12.1).
+        std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
     } else {
         std::snprintf(buf, sizeof(buf), "up %" PRIu32 "s", uptime_s());
     }
@@ -984,6 +987,7 @@ int cmd_monitor(int argc, char** argv) {
     std::printf("Monitor stopped.\n");
     return 0;
 }
+#endif  // CONFIG_DFU32_BLE_MONITOR
 
 int cmd_blreset(int argc, char** argv) {
     ble::Mac mac;
@@ -1338,10 +1342,11 @@ void start_console(void (*on_improv_start)()) {
     reg("stage", "Download, verify and stage the target's image from its manifest.", "[manifest-url] [--force]",
         &cmd_stage);
     reg("scan", "List BLE advertisers (address, type, RSSI, DFU service, name).", "[seconds]", &cmd_scan);
+#if CONFIG_DFU32_BLE_MONITOR
     reg("monitor",
-        "Live BLE signal monitor: nearby advertisers with smoothed RSSI, the target pinned on top, refreshed every "
-        "second until Ctrl+C. Filters: DFU-looking and >= -90 dBm by default.",
+        "Live BLE signal (RSSI) of nearby advertisers, the target on top, until Ctrl+C.",
         "[--any] [--min-rssi <dBm>|off] [--match <text>] [--all] [--plain]", &cmd_monitor);
+#endif
     reg("staged", "Show and verify the image in the staging partition.", nullptr, &cmd_staged);
     reg("probe",
         "Non-destructive link test: enter the bootloader, report MTU / packet size / PHY / bootloader version, "

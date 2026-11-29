@@ -350,11 +350,15 @@ View Table::view(const Filters& f, uint64_t now_ms) const {
             ++v.hidden;
         }
     }
-    std::sort(v.rows.begin(), v.rows.end(), [](const Row& x, const Row& y) {
+    // Insertion sort: at most 64 rows, and much smaller code than std::sort.
+    auto before = [](const Row& x, const Row& y) {
         if (x.pinned != y.pinned) return x.pinned;
         if (x.avg != y.avg) return x.avg > y.avg;
         return x.addr < y.addr;
-    });
+    };
+    for (size_t i = 1; i < v.rows.size(); ++i) {
+        for (size_t j = i; j > 0 && before(v.rows[j], v.rows[j - 1]); --j) std::swap(v.rows[j], v.rows[j - 1]);
+    }
     return v;
 }
 
@@ -366,81 +370,103 @@ std::optional<Row> Table::pinned(uint64_t now_ms) const {
 
 // ---- outputs ------------------------------------------------------------------------
 
+namespace {
+
+// Small appenders rather than std::to_string and concatenation in line: this
+// file runs on 4 MB boards whose app slot is nearly full (SPEC.md §12.1).
+void put_key(std::string& o, const char* key) {
+    if (o.back() != '{') o += ',';
+    o += '"';
+    o += key;
+    o += "\":";
+}
+
+void put_int(std::string& o, const char* key, long long v) {
+    put_key(o, key);
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%lld", v);
+    o += buf;
+}
+
+void put_str(std::string& o, const char* key, std::string_view v) {
+    put_key(o, key);
+    append_json_string(o, v);
+}
+
+/// A string, or null for nullptr.
+void put_opt(std::string& o, const char* key, const char* v) {
+    put_key(o, key);
+    if (v != nullptr) {
+        append_json_string(o, v);
+    } else {
+        o += "null";
+    }
+}
+
+void put_bool(std::string& o, const char* key, bool v) {
+    put_key(o, key);
+    o += v ? "true" : "false";
+}
+
+}  // namespace
+
 std::string snapshot_json(const Meta& m, const Filters& f, const View& v) {
-    std::string o;
+    const std::string target_id = api::sanitize_ssid(m.target_id);
+    std::string o = "{";
     o.reserve(256 + v.rows.size() * 200);
-    o += "{\"seq\":" + std::to_string(m.seq);
-    o += ",\"uptime_ms\":" + std::to_string(m.uptime_ms);
-    o += ",\"state\":";
-    append_json_string(o, m.state != nullptr ? m.state : "scanning");
-    o += ",\"holder\":";
-    if (m.holder != nullptr) {
-        append_json_string(o, m.holder);
-    } else {
-        o += "null";
-    }
-    o += ",\"reason\":";
-    if (m.reason != nullptr) {
-        append_json_string(o, m.reason);
-    } else {
-        o += "null";
-    }
-    o += ",\"target\":";
+    put_int(o, "seq", m.seq);
+    put_int(o, "uptime_ms", static_cast<long long>(m.uptime_ms));
+    put_opt(o, "state", m.state != nullptr ? m.state : "scanning");
+    put_opt(o, "holder", m.holder);
+    put_opt(o, "reason", m.reason);
+    put_key(o, "target");
     if (m.target_mac) {
-        o += "{\"id\":";
-        append_json_string(o, api::sanitize_ssid(m.target_id));
-        o += ",\"mac\":";
-        append_json_string(o, addr_str(*m.target_mac));
-        o += "}";
+        o += '{';
+        put_str(o, "id", target_id);
+        put_str(o, "mac", addr_str(*m.target_mac));
+        o += '}';
     } else {
         o += "null";
     }
-    o += ",\"filters\":{\"dfu_only\":";
-    o += f.dfu_only ? "true" : "false";
-    o += ",\"min_rssi\":";
-    o += f.min_rssi ? std::to_string(*f.min_rssi) : "null";
-    o += ",\"match\":";
+    put_key(o, "filters");
+    o += '{';
+    put_bool(o, "dfu_only", f.dfu_only);
+    if (f.min_rssi) {
+        put_int(o, "min_rssi", *f.min_rssi);
+    } else {
+        put_opt(o, "min_rssi", nullptr);
+    }
     if (f.match.empty()) {
-        o += "null";
+        put_opt(o, "match", nullptr);
     } else {
-        append_json_string(o, api::sanitize_ssid(f.match));
+        put_str(o, "match", api::sanitize_ssid(f.match));
     }
-    o += "},\"hidden\":" + std::to_string(v.hidden);
-    o += ",\"devices\":[";
-    bool first = true;
+    o += '}';
+    put_int(o, "hidden", v.hidden);
+    put_key(o, "devices");
+    o += '[';
     for (const Row& r : v.rows) {
-        if (!first) o += ',';
-        first = false;
-        o += "{\"addr\":";
-        append_json_string(o, addr_str(r.addr));
-        o += ",\"addr_type\":";
-        o += r.addr_type != 0 ? "\"random\"" : "\"public\"";
-        o += ",\"name\":";
-        append_json_string(o, api::sanitize_ssid(r.name));
-        o += ",\"rssi\":" + std::to_string(r.rssi);
-        o += ",\"avg\":" + std::to_string(r.avg);
-        o += ",\"min\":" + std::to_string(r.min);
-        o += ",\"max\":" + std::to_string(r.max);
-        o += ",\"bars\":" + std::to_string(r.bars);
-        o += ",\"age_ms\":" + std::to_string(r.age_ms);
-        o += ",\"adverts\":" + std::to_string(r.adverts);
-        o += ",\"stale\":";
-        o += r.stale ? "true" : "false";
-        o += ",\"connectable\":";
-        o += r.connectable ? "true" : "false";
-        o += ",\"dfu\":";
-        if (r.dfu != nullptr) {
-            append_json_string(o, r.dfu);
-        } else {
-            o += "null";
-        }
-        o += ",\"target\":";
+        if (o.back() != '[') o += ',';
+        o += '{';
+        put_str(o, "addr", addr_str(r.addr));
+        put_opt(o, "addr_type", r.addr_type != 0 ? "random" : "public");
+        put_str(o, "name", api::sanitize_ssid(r.name));
+        put_int(o, "rssi", r.rssi);
+        put_int(o, "avg", r.avg);
+        put_int(o, "min", r.min);
+        put_int(o, "max", r.max);
+        put_int(o, "bars", r.bars);
+        put_int(o, "age_ms", static_cast<long long>(r.age_ms));
+        put_int(o, "adverts", r.adverts);
+        put_bool(o, "stale", r.stale);
+        put_bool(o, "connectable", r.connectable);
+        put_opt(o, "dfu", r.dfu);
+        put_key(o, "target");
         if (r.pinned) {
-            o += "{\"id\":";
-            append_json_string(o, api::sanitize_ssid(m.target_id));
-            o += ",\"via\":";
-            append_json_string(o, to_string(r.via));
-            o += "}";
+            o += '{';
+            put_str(o, "id", target_id);
+            put_opt(o, "via", to_string(r.via));
+            o += '}';
         } else {
             o += "null";
         }

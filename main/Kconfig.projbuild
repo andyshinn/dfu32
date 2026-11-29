@@ -17,6 +17,17 @@ menu "DFU32"
             24 KB NVS partition of 4 MB boards. Lowering this never drops
             targets already stored: it only stops new ones being added.
 
+    config DFU32_BLE_MONITOR
+        bool "Live BLE signal monitor (console `monitor`)"
+        default y
+        help
+            The live list of nearby advertisers with smoothed RSSI and the
+            target pinned on top (SPEC.md §10.4). It costs about 14 KB of
+            flash, which the 4 MB boards (1.44 MB app slots) don't have room
+            for under the CI size budget (§12.1), so their profiles turn it
+            off. Off, the `monitor` command isn't registered and the monitor
+            code isn't linked.
+
     menu "Board pins"
 
         config DFU32_NEOPIXEL_GPIO

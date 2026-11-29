@@ -3,8 +3,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
-#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <new>
@@ -37,7 +35,6 @@ enum class RadioState : uint8_t { Off, Scanning, Busy };
 // Guards the table and everything below it. Never held across a NimBLE call:
 // the report observer takes it on NimBLE's host task.
 std::mutex g_mu;
-std::condition_variable g_tick_cv;
 Table* g_table = nullptr;   // allocated on the first session, kept for the boot (its name cache)
 uint32_t g_seq = 0;
 uint32_t g_viewers = 0;
@@ -132,7 +129,6 @@ void tick_if_due() {
         if (g_table != nullptr) g_table->expire(now);
         ++g_seq;
     }
-    g_tick_cv.notify_all();
 }
 
 bool begin_session() {
@@ -166,7 +162,6 @@ void end_session() {
         std::lock_guard<std::mutex> lk(g_mu);
         if (g_table != nullptr) g_table->clear();  // min/max and history describe one session
     }
-    g_tick_cv.notify_all();
     ESP_LOGI(TAG, "monitor stopped");
 }
 
@@ -307,9 +302,16 @@ Snapshot snapshot(const Filters& f) {
 }
 
 uint32_t wait_tick(uint32_t seq, uint32_t timeout_ms) {
-    std::unique_lock<std::mutex> lk(g_mu);
-    g_tick_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), [seq] { return g_seq != seq; });
-    return g_seq;
+    // Polled: a condition variable costs about 650 B of flash (SPEC.md §12.1),
+    // and 50 ms against a 1 s tick is plenty.
+    constexpr uint32_t kStepMs = 50;
+    for (uint32_t waited = 0;; waited += kStepMs) {
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            if (g_seq != seq || waited >= timeout_ms) return g_seq;
+        }
+        vTaskDelay(pdMS_TO_TICKS(kStepMs));
+    }
 }
 
 }  // namespace dfu32::monitor
