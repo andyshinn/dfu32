@@ -988,10 +988,9 @@ Out (decided for the first pass):
 - **Code:** `components/sshd` (IDF glue: the listener, sessions, the console bridge) and pure, host-tested parts in `dfu32_core`: `ssh.hpp` (settings, key parsing and fingerprints, the listening rule, the console grammar) and `line_editor.hpp` (§10.5.8).
 - **Kconfig `DFU32_SSH`** (default n). The 8 MB and larger profiles turn it on: `feather_esp32_v2`, `esp32s3_n16r8`, `quinled_esp32`, `xiao_esp32s3`, `xiao_esp32c5`. The 4 MB profiles leave it off: the Feather S3 app is about 6 KB under its budget (§12.1). Without it the console's `ssh` command answers "SSH is not in this build", `/status` reports `ssh.supported: false`, and the UI hides its SSH section.
 - The libssh dependency is listed unconditionally (the component manager's lock files are per chip, and two profiles share each chip). On a profile without `DFU32_SSH` nothing references it, so nothing of it is linked. CI's size check on the 4 MB profiles confirms that.
-- **`sdkconfig.ssh`**: the settings SSH needs, layered after the board profile when the profile sets `CONFIG_DFU32_SSH=y` (the root `CMakeLists.txt` checks the profile file):
-  - `CONFIG_MBEDTLS_THREADING_C` and `CONFIG_MBEDTLS_THREADING_PTHREAD` (libssh's mbedTLS backend needs them);
-  - `CONFIG_LIBSSH_SNTRUP761=n` and `CONFIG_LIBSSH_MLKEM=n` (both the port's defaults; ML-KEM would cost about 80 KB of flash and 40 KB of stack);
-  - `CONFIG_LWIP_MAX_SOCKETS=13`: the listener, the session and a refused second connection (§10.5.7) on top of the 10 that httpd takes.
+- **Settings:** each SSH profile sets `CONFIG_DFU32_SSH=y` and `CONFIG_LWIP_MAX_SOCKETS=13` (the listener, the session and a refused second connection, §10.5.7, on top of the 10 that httpd takes). Nothing else is needed:
+  - IDF 6.1 already turns on mbedTLS threading with pthread (`MBEDTLS_THREADING_C`, `MBEDTLS_THREADING_PTHREAD`), which libssh's mbedTLS backend requires. Without it, libssh's `src/threads/mbedtls.c` doesn't compile, so it must stay on for every board: libssh is compiled everywhere, even where it isn't linked.
+  - libssh's post-quantum options (`CONFIG_LIBSSH_SNTRUP761`, `CONFIG_LIBSSH_MLKEM`) are off by default (decided 2026-11: they stay off; ML-KEM would cost about 80 KB of flash and 40 KB of stack).
 - **Size:** the port's own footprint notes (ESP32-S3, IDF 5.5) list 233 KB for libssh and 78 KB for the mbedTLS it uses, part of which DFU32 already links. Expected: about 250–300 KB more, to be measured with `idf.py size-components` on the first build. An 8 MB board's 3 MB slot then stays near 55% full; the 90% budget (§12.1) is unchanged.
 
 #### 10.5.3 Settings
@@ -1104,11 +1103,11 @@ There is no post-quantum key exchange in the first pass. OpenSSH 10.1 and later 
   - Lines are up to 1024 characters, on one row that scrolls sideways at the terminal width (`pty-req`, `window-change`).
 - **Without a pty** (`ssh -T`, or input piped in) there is no echo and no editing: CR or LF ends a line, and output isn't translated, so scripts can pipe commands in.
 - **Built-ins:** `exit`, `logout` and `quit`. `help` lists DFU32's commands.
-- **Commands:** every serial console command, run through DFU32's own command table (the one `reg()` fills) and `esp_console_split_argv` into a per-session buffer. They don't go through `esp_console_run`, which shares one static line buffer with the serial REPL. A few behave differently:
+- **Commands:** every serial console command, run through DFU32's own command table (the one `reg()` fills) and `esp_console_split_argv` into a per-session buffer. They don't go through `esp_console_run`, which copies every line into one static buffer (`s_tmp_line_buf` in IDF's `console/commands.c`) that the serial REPL uses at the same time. A few behave differently:
   - `wifi <ssid> [password]` and `wifi forget` are refused: "Not over SSH: a wrong network would cut this session with no way back. Use the web UI's WiFi view, which puts the previous network back if the new one fails, or the USB console." `wifi` on its own (status) works.
   - `logs on|off` sets live log output at the prompt for this session only. It isn't stored and defaults to off.
   - `ssh off`, `ssh key clear`, `ssh hostkey new`, `token rotate` and `token clear` work. When they end this session (§10.5.4, §10.5.5) they warn first and end it after the command returns.
-- **Output:** the `ssh_cmd` task's own stdout is pointed at the session through a small VFS device, while the serial REPL keeps the real stdout.
+- **Output:** IDF 6.1's C library is picolibc, where `stdout` is a single global, so a task can't simply be given its own stdout. (`CONFIG_LIBC_PICOLIBC_NEWLIB_COMPATIBILITY` adds thread-local `tls_stdout` only for prebuilt Newlib libraries, and IDF's own console redefines `printf` in its sources for the same reason.) So every console command writes through `con_printf()` and `con_out()`, which use a thread-local `FILE*`: `stdout` (the serial console) unless the task is running a command for an SSH session, whose stream is opened on a small write-only VFS device (`/dev/sshd`). Only `main/console.cpp` writes to stdout; log lines go through the log hook to the serial port, and SSH reads them from the ring (below).
   - With a pty, `\n` becomes `\r\n`; without one, output is left as it is.
   - A write never blocks a command for more than 100 ms. If the client doesn't keep up, the rest is dropped and `[N bytes of output dropped]` is shown, so a slow terminal can never stall a BLE transfer.
 - **Log lines:** while a command runs, the session follows the log ring (§13.1) from where it stood when the command started, every 100 ms, and writes the new lines. Flash and probe report their progress as log lines, as on serial. At the prompt it does so only with `logs on`. Log lines and command output can interleave slightly out of order. Nothing is ever written to the network from the log hook itself, so a logging task never waits on a socket.
@@ -1219,8 +1218,8 @@ ssh hostkey new                  make a new host key (clients will warn once)
 **To confirm in the proof of concept**, before the rest is built:
 - The 0.12.2 port builds on IDF 6.1 with DFU32's mbedTLS configuration (§12.1, §12.3) and logs in from OpenSSH 10.
 - The real size, with `size-components`, on `xiao_esp32s3` and `feather_esp32_v2`.
-- **Per-task stdout** with IDF 6.1's C library. The port's console example swaps the *global* stdout (`_GLOBAL_REENT->_stdout`), which DFU32 can't do while the serial REPL runs. If per-task stdout isn't possible, console output moves to a per-task writer instead of `printf`.
-- Whether `esp_console_run` really shares one static buffer (it decides whether the serial REPL also moves to DFU32's command table).
+- ~~Per-task stdout with IDF 6.1's C library.~~ **Answered from the IDF 6.1 source:** the C library is picolibc and `stdout` is global, so commands write through a thread-local stream instead (§10.5.8, done in the PoC).
+- ~~Whether `esp_console_run` shares one static buffer.~~ **Answered:** it does (`s_tmp_line_buf`), so SSH dispatches through DFU32's own table; the serial REPL can stay on `esp_console_run`, the only caller of it.
 - The disconnect sent to a second connection before key exchange.
 - Internal heap and stack (`sshd`, `ssh_cmd`, libssh's allocations) on the Feather V2 and the QuinLED, the classic ESP32 boards.
 - The exact wording of OpenSSH 10.1's post-quantum warning, and the client option that silences it, for `docs/OPERATOR.md`.
@@ -1354,7 +1353,7 @@ DFU32 Kconfig (`main/Kconfig.projbuild`):
 - `DFU32_LOG_RING_KB` (default 64, in PSRAM)
 - `DFU32_IMPROV_BLE` (y)
 - `DFU32_DEBUG_ENDPOINTS` (n): fault injection (§14.2)
-- `DFU32_SSH` (n): the SSH console (§10.5). On in the 8 MB+ profiles (`feather_esp32_v2`, `esp32s3_n16r8`, `quinled_esp32`, `xiao_esp32s3`, `xiao_esp32c5`), which also get `sdkconfig.ssh` (mbedTLS threading, `LWIP_MAX_SOCKETS=13`, libssh's post-quantum options off; §10.5.2).
+- `DFU32_SSH` (n): the SSH console (§10.5). On in the 8 MB+ profiles (`feather_esp32_v2`, `esp32s3_n16r8`, `quinled_esp32`, `xiao_esp32s3`, `xiao_esp32c5`), which also set `LWIP_MAX_SOCKETS=13` (§10.5.2).
 
 Managed components (`main/idf_component.yml`):
 - `h2zero/esp-nimble-cpp: "2.6.0"`

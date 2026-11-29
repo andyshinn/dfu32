@@ -210,7 +210,9 @@ Specified in [SPEC §10.5](../SPEC.md#105-ssh-console-specified-not-yet-implemen
   - the disconnect sent to a second connection before key exchange;
   - internal heap and stack on a classic ESP32.
 
-  Put the numbers in SPEC §10.5.2 and §12.2. If per-task stdout doesn't work, decide on the per-task writer before step 2.
+  Put the numbers in SPEC §10.5.2 and §12.2.
+
+  **Status (2026-11-29): code pushed, waiting on CI and the bench.** Per-task stdout and `esp_console_run` were answered from the IDF 6.1 source (picolibc: commands now write through a thread-local stream; `esp_console_run`'s buffer is static, so SSH has its own dispatch). The PoC (`components/sshd`) builds what the bench needs: login by key or token, shell and exec, the second-connection refusal, and heap and stack figures logged at every session end. The bench checks are in [BENCH.md §12](BENCH.md#12-ssh-console-proof-of-concept-spec-105).
 - **Step 2, implementation:**
   - `dfu32_core/ssh.hpp`, pure and host-tested: settings and their validation, authorized-key parsing and normalisation, SHA256 fingerprints, the listening rule and the methods offered, `ssh::parse_command`, exit status mapping;
   - `dfu32_core/line_editor.hpp`, pure and host-tested: the SSH shell's line editor (history, Tab completion, escape sequences split across reads);
