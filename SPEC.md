@@ -1027,10 +1027,11 @@ NVS namespace `dfu32` (§9.1), erased by a factory reset:
 - `publickey`, while a key is stored. libssh checks the signature; DFU32 compares the offered key with the stored one (`ssh_key_cmp`, public parts).
 - `password`, while an API token is set. The password **is the API token**: DFU32 compares its SHA-256 with `token_sha256` in constant time, as for the bearer token (§10.1).
 - Never `none`, `keyboard-interactive` or host-based.
-- **The user name is ignored** (any name works) and logged. The docs use `dfu32@`.
+- **The user name is ignored** (any name works) and logged, cut to 32 characters with anything outside printable ASCII replaced by `?`, so a client can't forge log lines. The docs use `dfu32@`.
 
 **Limits:**
 - SSH and the HTTP API share one failure throttle (§10.1: after 5 failures within a minute, one check per second for the next 60 s). A wrong password and a public key whose signature fails count. Offering a key that isn't the stored one, which clients do for each key in their agent, doesn't count.
+  - While the throttle is active, a password or signature that arrives within a second of the last one checked fails without being checked (a correct one too), as an HTTP request gets `429`. It counts toward the connection's attempts below, not toward the throttle.
 - At most 6 authentication attempts per connection (OpenSSH's default `MaxAuthTries`, so an agent with several keys still gets to the right one), and 30 s from connecting to logging in. Then the connection is closed.
 
 **Credential changes end sessions** that logged in with that credential, as they end BLE monitor streams (§10.4.4):
@@ -1076,6 +1077,7 @@ There is no post-quantum key exchange in the first pass. OpenSSH 10.1 and later 
 #### 10.5.7 Sessions and tasks
 
 - **One session at a time.** A connection that arrives while a session is open gets an SSH disconnect message ("too many connections: an SSH session is already open") right after the version exchange, before any key exchange, and is closed.
+  - A connection takes the slot when it is accepted, not when it logs in, so a client that never logs in holds it for at most the 30 s login limit (§10.5.4). Someone on the network could keep SSH busy that way by reconnecting; that is accepted, as on a LAN device whose API is reachable anyway, and the bench checks that the slot frees on time.
 - **One `session` channel per connection.** Requests:
   - `pty-req` (the terminal type and size) and `window-change` are accepted;
   - `shell` and `exec` are accepted (§10.5.8, §10.5.9);
@@ -1087,6 +1089,7 @@ There is no post-quantum key exchange in the first pass. OpenSSH 10.1 and later 
 - **Tasks:**
   - `sshd` runs the listener and all libssh I/O (an event loop over the listener and the session). Stack about 10 KB, internal RAM, **[bench]** high-water mark.
   - `ssh_cmd` runs commands. It is created at login and deleted once the session has ended and its command has returned. Stack 12 KB, as the serial REPL's, because the HTTP client and manifest parsing run on it.
+  - While a command from a closed session is still running (§10.5.8), a new session gets its own `ssh_cmd`, so two of them (24 KB of stack) can exist at once. If one can't be created, the login is refused with "out of memory" and logged.
   - libssh needs about 28 KB of heap per session (32 KB peak during key exchange, from the port's footprint notes); **[bench]** how much of it lands in internal RAM.
 
 #### 10.5.8 The shell
@@ -1207,11 +1210,11 @@ ssh hostkey new                  make a new host key (clients will warn once)
   - OpenSSH 9.x and 10.x on Linux and macOS, Windows' OpenSSH, PuTTY;
   - login with each key type, and with the token;
   - the shared throttle;
-  - a second connection while one is open;
+  - a second connection while one is open, and one that connects and never logs in (the slot frees after 30 s);
   - the idle limit and keepalive;
   - a flash over SSH: with `-t` and Ctrl+C before START; with the client killed mid-transfer; with `--wifi off`;
   - `ssh off` and a token rotation during a session;
-  - heap and stack while a session is open and a BLE flash runs with WiFi on, on a classic ESP32.
+  - heap and stack while a session is open and a BLE flash runs with WiFi on, on a classic ESP32, including a new session logging in while a closed session's flash still runs (two `ssh_cmd` tasks).
 
 **To confirm in the proof of concept**, before the rest is built:
 - The 0.12.2 port builds on IDF 6.1 with DFU32's mbedTLS configuration (§12.1, §12.3) and logs in from OpenSSH 10.
