@@ -1,4 +1,18 @@
 dependencies:
+  david-cermak/libssh:
+    component_hash: ae8918caecfceb8c9ffb49ceb888bbfb0502a14748450e6e77f797970720d7ce
+    dependencies:
+    - name: espressif/sock_utils
+      registry_url: https://components.espressif.com
+      require: private
+      version: '*'
+    - name: idf
+      require: private
+      version: '>=5.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 0.12.2
   espressif/button:
     component_hash: 26345e8700d3c6435925f9a8f246d224f9c1b99f937c243fe400844eec514b4a
     dependencies:
@@ -24,7 +38,7 @@ dependencies:
       type: service
     version: 1.7.19~2
   espressif/cmake_utilities:
-    component_hash: 13fee78a3817e94eb8924bb86ae840940fca970fd3f356fb61e57bad612154f3
+    component_hash: afc935d5a93cda71ce3223b817de128d07484439d585e6fe613bde820e17f36a
     dependencies:
     - name: idf
       require: private
@@ -32,7 +46,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com
       type: service
-    version: 1.3.0
+    version: 1.4.1
   espressif/led_indicator:
     component_hash: 0694f655b0f0b7694592cfbb5a44ba33840847c5ca44eb639eec8570a4094cd4
     dependencies:
@@ -71,6 +85,16 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.14.0
+  espressif/sock_utils:
+    component_hash: d29adceff108c04e6ad32df4ed923780009f167e869980a3400349ba2586dbfa
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 0.3.0
   h2zero/esp-nimble-cpp:
     component_hash: 82c026539b4704ac691265542a71681af46f1d9d94439a8ad5edbc82d48c7692
     dependencies:
@@ -100,6 +124,7 @@ dependencies:
       type: idf
     version: 6.1.0
 direct_dependencies:
+- david-cermak/libssh
 - espressif/button
 - espressif/cjson
 - espressif/led_indicator
@@ -107,6 +132,6 @@ direct_dependencies:
 - espressif/mdns
 - h2zero/esp-nimble-cpp
 - idf
-manifest_hash: 4f36815469b6d82425b2a2ef5b6773498c51d1e00b24c2f46a7d1af3602f90d0
+manifest_hash: b5551c878816aac51b5be123b9acbc1842d61d3d9436d03f281c7d4dfa746e00
 target: esp32c5
 version: 3.0.0
