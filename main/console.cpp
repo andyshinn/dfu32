@@ -50,6 +50,7 @@
 #include "freertos/task.h"
 #include "runlog/run_record.hpp"
 #include "runlog/runlog_idf.hpp"
+#include "sdkconfig.h"
 #include "sshd/sshd.hpp"
 #include "staging/staging.hpp"
 
@@ -1007,6 +1008,7 @@ int cmd_token(int argc, char** argv) {
     return 0;
 }
 
+#if CONFIG_DFU32_SSH
 // `ssh` (SPEC.md §10.5.10). Proof of concept: no `ssh port` yet (port 22).
 constexpr const char* kSshUsage = "Usage: ssh [on | off | key <type> <base64> [comment] | key clear | hostkey new]";
 
@@ -1088,6 +1090,15 @@ int cmd_ssh(int argc, char** argv) {
     print_ssh_status();
     return 0;
 }
+
+#else  // !CONFIG_DFU32_SSH: the 4 MB boards, whose app slot has no room for it
+
+int cmd_ssh(int, char**) {
+    con_printf("SSH is not in this build.\n");
+    return 1;
+}
+
+#endif  // CONFIG_DFU32_SSH
 
 void (*g_on_improv_start)() = nullptr;  // start_console()'s hook
 
@@ -1247,6 +1258,7 @@ static_assert(std::string_view(ap::kUsage).substr(0, kApUsagePrefix.size()) == k
 // read after. An SSH session dispatches through it (run_remote_line) rather
 // than esp_console_run(), which copies every line into one static buffer that
 // the serial REPL uses at the same time.
+#if CONFIG_DFU32_SSH
 struct Cmd {
     const char* name;
     const char* help;
@@ -1254,9 +1266,12 @@ struct Cmd {
     esp_console_cmd_func_t fn;
 };
 std::vector<Cmd> g_cmds;
+#endif
 
 void reg(const char* name, const char* help, const char* hint, esp_console_cmd_func_t fn) {
+#if CONFIG_DFU32_SSH
     g_cmds.push_back(Cmd{name, help, hint, fn});
+#endif
     esp_console_cmd_t cmd{};
     cmd.command = name;
     cmd.help = help;
@@ -1341,6 +1356,7 @@ void repl_task(void*) {
 }
 
 
+#if CONFIG_DFU32_SSH
 int run_remote_line(const char* line, FILE* out, const sshd::Input& in, bool& unknown) {
     unknown = false;
     std::vector<char> buf(line, line + std::strlen(line) + 1);
@@ -1383,6 +1399,7 @@ int run_remote_line(const char* line, FILE* out, const sshd::Input& in, bool& un
     t_in_ctx = nullptr;
     return ret;
 }
+#endif  // CONFIG_DFU32_SSH
 
 }  // namespace
 
@@ -1439,8 +1456,12 @@ void start_console(void (*on_improv_start)()) {
     reg("improv", "Improv WiFi provisioning: show state, open or close Improv BLE.", "[start | stop]", &cmd_improv);
     reg("ap", "WiFi access-point fallback: show it, turn it on or off, set its password, start delay or idle limit.",
         ap::kUsage + kApUsagePrefix.size(), &cmd_ap);
+#if CONFIG_DFU32_SSH
     reg("ssh", "SSH console (SPEC.md 10.5): show it, turn it on or off, set the public key, make a new host key.",
         kSshUsage + std::string_view("Usage: ssh ").size(), &cmd_ssh);
+#else
+    reg("ssh", "SSH console (not in this build).", nullptr, &cmd_ssh);
+#endif
 
     // HTTP client and manifest parsing run on this task.
     if (xTaskCreate(&repl_task, "console_repl", 12288, nullptr, 2, nullptr) != pdPASS) {
@@ -1449,7 +1470,15 @@ void start_console(void (*on_improv_start)()) {
 }
 
 int console_run_remote(const char* line, FILE* out, const sshd::Input& in, bool& unknown) {
+#if CONFIG_DFU32_SSH
     return run_remote_line(line, out, in, unknown);
+#else
+    (void)line;
+    (void)out;
+    (void)in;
+    unknown = true;
+    return 1;
+#endif
 }
 
 }  // namespace dfu32
