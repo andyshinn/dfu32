@@ -95,6 +95,10 @@ function h(tag, attrs, ...kids) {
 const kB = (n) => n >= 1048576 ? (n / 1048576).toFixed(2) + " MB" : n >= 1024 ? (n / 1024).toFixed(1) + " kB" : n + " B";
 const dur = (ms) => ms >= 60000 ? Math.floor(ms / 60000) + " min " + Math.round(ms % 60000 / 1000) + " s" : (ms / 1000).toFixed(1) + " s";
 const when = (unix) => unix ? new Date(unix * 1000).toLocaleString() : "";
+// Uptime as its three largest units ("8 days, 11 hours, 6 minutes"); a month is 1/12 of a 365.25-day year.
+const UNITS = [["year", 31557600], ["month", 2629800], ["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]];
+const span = (s) => { let i = UNITS.findIndex((u) => s >= u[1]); if (i < 0) i = UNITS.length - 1;
+  return UNITS.slice(i, i + 3).map(([n, k]) => { const v = Math.floor(s / k); s %= k; return v ? v + " " + n + (v > 1 ? "s" : "") : ""; }).filter(Boolean).join(", ") || "0 seconds"; };
 const short = (hex) => hex ? hex.slice(0, 12) + "…" : "";
 function toast(msg, ms = 4000) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = "none", ms); }
 function badge(text, kind) { return h("span.badge" + (kind ? ".b-" + kind : ""), text); }
@@ -784,7 +788,8 @@ async function viewSystem() {
   }
 
   $("#main").replaceChildren(
-    h("section", h("h2", "Device"), dl([["Firmware", d.version + (cfg.partition ? " (" + cfg.partition + ")" : "")], ["Board", d.board], ["Hostname", d.hostname + ".local"], ["Uptime", dur(d.uptime_s * 1000)],
+    h("section", h("h2", "Device"), dl([["Firmware", d.version + (cfg.partition ? " (" + cfg.partition + ")" : "")], ["Board", d.board], ["Hostname", d.hostname + ".local"], ["Uptime", span(d.uptime_s)],
+      ["Booted", when((d.unix_time || Date.now() / 1000) - d.uptime_s) + (d.unix_time ? "" : " (by this browser's clock)")],
       ["WiFi", w.connected ? (cfg.wifi_ssid || "") + " · " + w.ip + " · " + w.rssi + " dBm" : "not connected"], ["Clock", d.unix_time ? when(d.unix_time) : "not synced"], ["Access point", apState()], ["BLE", d.busy ? "in use: " + d.busy : "free"]])),
     h("section", h("h2", "Settings"), h("div.form",
         opt("Hostname", "DFU32's name on your network: it answers at http://<hostname>.local/. It is also the access point's name. Lowercase letters, digits and '-', up to 31. Blank goes back to the default, dfu32- and the last four digits of its MAC. Takes effect (and renames the access point) after a reboot.", host),
