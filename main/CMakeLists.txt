@@ -27,6 +27,7 @@ idf_component_register(
         net
         nvs_flash
         runlog
+        sshd
         staging
         vfs
 )

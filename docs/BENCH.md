@@ -517,6 +517,33 @@ These need a phone (ideally an iPhone and an Android phone), a laptop, and the c
 
 22. **Enable AP mode:** install with **Enable AP mode** ticked and a password. After the dialog closes, the page reports "AP password set" and "AP mode on"; `ap` on the console agrees, and the password never shows on the page or in its `?trace=1` log. A password containing `IMPROV` is refused before anything is sent. On older firmware the page says it is too old. A native-USB board that re-enumerated asks for **Connect** again.
 
+## 12. SSH console proof of concept (SPEC §10.5)
+
+On an 8 MB+ board (a Feather V2 and a XIAO ESP32S3 between them cover the classic ESP32 and the S3), from a laptop on the same network with OpenSSH. Every session end logs a line like `ssh: session closed: internal heap … free (min …, largest …), PSRAM … free; stack left: sshd … of 12288, ssh_cmd … of 12288`; copy those lines into the results.
+
+**Set up:**
+
+1. **Off by default:** `ssh` says off, and `ssh dfu32@<host>` is refused (connection refused).
+2. **Needs a credential:** with no token and no key, `ssh on` answers `Not saved: add a public key or require an API token first`.
+3. **Key:** `ssh key ` followed by the line from `~/.ssh/id_ed25519.pub`, then `ssh on`. `ssh` shows the key's fingerprint (compare with `ssh-keygen -lf ~/.ssh/id_ed25519.pub`), the host key fingerprint, and "listening on port 22". The log has `made a new Ed25519 host key in … ms` (note the time) and `listening on port 22`.
+
+**Log in:**
+
+4. **First connection:** `ssh dfu32@dfu32-xxxx.local`. The host key fingerprint OpenSSH shows matches the one from `ssh`. You get the banner and `dfu32>`. Note whether OpenSSH 10.1+ prints its post-quantum warning, and its exact wording.
+5. **Commands:** `help`, `target`, `staged`, `runs`, `logs 2000`, `ssh`: each prints on the SSH terminal and nothing extra appears on the serial console. At the same time, the serial console still works (run `target` there while the SSH session is open).
+6. **A BLE command:** `scan 5` over SSH prints its table; `probe` shows its progress (log lines) in the SSH terminal. Ctrl+C during `scan 10` aborts it. While it runs, `probe` on the serial console answers `Busy: console is using BLE/staging`.
+7. **Exec:** `ssh dfu32@<host> runs; echo $?` prints the runs and `0`. `ssh dfu32@<host> nosuch; echo $?` prints `Unrecognized command` and `127`. `ssh dfu32@<host> 'wifi forget'; echo $?` is refused with `1`.
+8. **Token password:** `token rotate` on the serial console, then `ssh -o PubkeyAuthentication=no dfu32@<host>` and paste the token as the password: logged in, and the log says `with the API token`. A wrong password fails; five wrong ones in a minute make the next check wait a second (the HTTP API sees `429` meanwhile).
+9. **Other keys:** an ECDSA P-256 key and an RSA-3072 key (`ssh key …` with each) log in; an RSA-1024 key is refused at login.
+10. **Second connection:** with one session open, a second `ssh` ends at once with `Received disconnect … too many connections: an SSH session is already open` (note what OpenSSH prints exactly). A connection that never logs in (`nc <host> 22`) is dropped after 30 s, and a new `ssh` works then.
+11. **Disconnect during a command:** start `scan 30` over SSH and close the terminal. The serial console's `ssh` says the command from a closed session is still running; the log later says `'scan 30' from a closed session returned 0`. Log in again while it runs: the banner says so, and a command answers `Busy: …`.
+12. **SFTP refused:** `sftp dfu32@<host>` fails with "subsystem request failed"; the log says `refused subsystem 'sftp'`.
+13. **Off:** `ssh off` closes an open session and stops listening; `ssh hostkey new` changes the fingerprint (`ssh-keygen -R <host>` before connecting again).
+
+**Memory, the main question:**
+
+14. With a session open and `flash --yes` running over SSH with WiFi kept on, note the minimum free internal heap and both stack figures. On the Feather V2 (classic ESP32) this decides whether SSH stays on for the classic ESP32 profiles (OPEN_QUESTIONS 16).
+
 ## Bench results so far
 
 | Date | DFU32 | Target / bootloader | Image | Settings | Stream | Total |

@@ -67,6 +67,15 @@ menu "DFU32"
         bool "Improv Wi-Fi provisioning over BLE (only while unprovisioned)"
         default y
 
+    config DFU32_SSH
+        bool "SSH console (8 MB+ boards; SPEC.md 10.5)"
+        default n
+        help
+            The serial console's commands over SSH (libssh, LGPL-2.1). Off on
+            the 4 MB profiles, whose app slot has no room for it (about
+            250-300 KB). Turned on by the 8 MB+ board profiles. It is still
+            off at run time until `ssh on` (or the web UI) turns it on.
+
     config DFU32_DEBUG_ENDPOINTS
         bool "Fault-injection debug endpoints (never enable in release builds)"
         default n

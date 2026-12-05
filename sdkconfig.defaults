@@ -81,3 +81,8 @@ CONFIG_CJSON_NESTING_LIMIT=16
 # ---- Logging -------------------------------------------------------------------
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_LOG_TIMESTAMP_SOURCE_SYSTEM=y
+
+# ---- SSH console (SPEC.md §10.5) -----------------------------------------------
+# libssh (components/sshd) is compiled on every board, linked only where
+# CONFIG_DFU32_SSH is on (the 8 MB+ profiles). Its getpass.c needs termios.h.
+CONFIG_VFS_SUPPORT_TERMIOS=y

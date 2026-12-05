@@ -6,6 +6,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 namespace dfu32::api {
 
@@ -24,5 +25,19 @@ bool clear_token();
 /// An API token is set (cached, no NVS read). Feeds the open-AP warning
 /// (SPEC.md §9.5, ap::ap_warning).
 bool claimed();
+
+/// The SSH console (SPEC.md §10.5.4) logs in with the API token as its
+/// password and shares the API's failure throttle (§10.1).
+enum class TokenCheck {
+    Ok,         // the token matches
+    Wrong,      // a token is set and this isn't it (counted as a failure)
+    Throttled,  // throttled: not checked this second (not counted)
+    NotSet,     // no token is set, so there is no password to log in with
+};
+TokenCheck check_token(std::string_view token);
+/// For other credentials that share the throttle (an SSH public key's
+/// signature): whether one may be checked now, and recording one that failed.
+bool auth_attempt_allowed();
+void record_auth_failure();
 
 }  // namespace dfu32::api

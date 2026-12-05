@@ -198,6 +198,36 @@ Moved up from the post-v1 list: DFU32 remembers several repeaters, so their MACs
 - UI: a selected target (remembered per browser, else the default), a picker on Status and Runs, and on Target a list with **Edit**, **Make default** and **Add target**.
 - Bench tools: `fake_dfu32` models several targets; `runner.ensure_target` treats `TARGET_LIMIT` as "full".
 
+## SSH console (specified, scheduling open)
+
+Specified in [SPEC §10.5](../SPEC.md#105-ssh-console-specified-not-yet-implemented): the serial console's commands over SSH, on the 8 MB+ boards only, off by default. No SFTP/SCP in the first pass.
+
+- **Step 1, proof of concept (gate).** Before anything else, check the items listed under "To confirm in the proof of concept" in SPEC §10.5.13:
+  - `david-cermak/libssh` 0.12.2 builds on IDF 6.1 with DFU32's mbedTLS configuration and logs in from OpenSSH 10;
+  - the real size (`size-components`) on `xiao_esp32s3` and `feather_esp32_v2`;
+  - per-task stdout on IDF 6.1's C library;
+  - whether `esp_console_run` shares a static buffer;
+  - the disconnect sent to a second connection before key exchange;
+  - internal heap and stack on a classic ESP32.
+
+  Put the numbers in SPEC §10.5.2 and §12.2.
+
+  **Status (2026-11-29): builds on all seven boards; waiting on the bench.** Sizes are in SPEC §10.5.2 (`xiao_esp32s3` 1,574,336 B, 50% of its slot; libssh 223 KB; the 4 MB images +336 B). Per-task stdout and `esp_console_run` were answered from the IDF 6.1 source (picolibc: commands now write through a thread-local stream; `esp_console_run`'s buffer is static, so SSH has its own dispatch). The PoC (`components/sshd`) builds what the bench needs: login by key or token, shell and exec, the second-connection refusal, and heap and stack figures logged at every session end. The bench checks are in [BENCH.md §12](BENCH.md#12-ssh-console-proof-of-concept-spec-105).
+- **Step 2, implementation:**
+  - `dfu32_core/ssh.hpp`, pure and host-tested: settings and their validation, authorized-key parsing and normalisation, SHA256 fingerprints, the listening rule and the methods offered, `ssh::parse_command`, exit status mapping;
+  - `dfu32_core/line_editor.hpp`, pure and host-tested: the SSH shell's line editor (history, Tab completion, escape sequences split across reads);
+  - `components/sshd`: the listener and libssh event loop (`sshd` task), host key generation and storage, the algorithm lists, publickey and token-password auth with the shared throttle, one session, the 30 s login limit, keepalive, the 30 min idle limit, the command task (`ssh_cmd`) with the VFS stdout bridge, following the log ring while a command runs, Ctrl+C, and commands that carry on after a disconnect;
+  - `components/config`: the `ssh_*` keys; `components/net`: mDNS `_ssh._tcp`;
+  - `main/console.cpp`: DFU32's own command table for SSH dispatch, per-console state (live logs, the log toggle, `AbortOnCtrlC`'s input), the `ssh` command, the line limit raised to 1024 and the input buffer to 2048, and `wifi` join and `forget` refused over SSH;
+  - `components/api`: the `ssh_*` fields of `/config`, `device.ssh` in `/status`, `POST /system/ssh/hostkey`, and ending sessions when the token changes;
+  - UI: the System view's SSH section;
+  - build: `Kconfig` `DFU32_SSH`, `sdkconfig.ssh`, the 8 MB+ profiles turn it on, and `THIRD_PARTY_NOTICES` with libssh (LGPL-2.1) and `sock_utils`;
+  - docs: `docs/OPERATOR.md` (turning it on, adding a key, checking the host key fingerprint, `-t` for commands to abort, `ssh-keygen -R` after a factory reset) and a bench section in `docs/BENCH.md`.
+- **Done when:** on a Feather V2 and a XIAO ESP32S3:
+  - an operator adds a key in the web UI and turns SSH on, then logs in from OpenSSH and stages and flashes a repeater from the SSH shell, with progress shown and Ctrl+C working before START;
+  - `ssh dfu32@<host> 'runs'` works from a script with the right exit status;
+  - the 4 MB images are no bigger than before.
+
 ## Later (post-v1, in rough priority order)
 
 1. MQTT + Home Assistant discovery (`update` entity, progress, Flash button), with `espressif/mqtt`.

@@ -12,6 +12,7 @@
 #include "config/config.hpp"
 #include "console.hpp"
 #include "console_io.hpp"
+#include "sshd/sshd.hpp"
 #include "dfu_ble/dfu_ble.hpp"
 #include "dfu_proto/image.hpp"
 #include "dfu32_core/ap.hpp"
@@ -346,4 +347,7 @@ extern "C" void app_main(void) {
 
     // `improv start` opens a window on purpose: a phone joining the AP leaves it open (§9.5).
     dfu32::start_console([] { g_improv_auto_opened.store(false); });
+    // SSH console (SPEC.md §10.5; 8 MB+ boards): after the console, whose
+    // commands it runs, and the API, whose token is its password.
+    if (net_ok && !dfu32::sshd::start(&dfu32::console_run_remote)) ESP_LOGE(TAG, "SSH console failed to start");
 }

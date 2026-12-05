@@ -70,6 +70,12 @@ COMPONENTS: dict[str, Component] = {
     "espressif/mdns": Component(
         "Apache-2.0", "https://github.com/espressif/esp-protocols/tree/master/components/mdns",
         "mDNS (dfu32-xxxx.local)"),
+    "david-cermak/libssh": Component(
+        "LGPL-2.1 (some parts BSD-2-Clause; both below)", "https://github.com/david-cermak/libssh",
+        "the SSH console, on the 8 MB+ boards only", "libssh-LICENSE"),
+    "espressif/sock_utils": Component(
+        "Apache-2.0", "https://github.com/espressif/esp-protocols/tree/master/components/sock_utils",
+        "socket helpers for libssh (8 MB+ boards only)"),
     "h2zero/esp-nimble-cpp": Component(
         "Apache-2.0", "https://github.com/h2zero/esp-nimble-cpp",
         "BLE: the DFU client, scanning and Improv BLE"),
