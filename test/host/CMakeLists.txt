@@ -26,6 +26,7 @@ add_subdirectory(${DFU32_ROOT}/components/indicator ${CMAKE_BINARY_DIR}/indicato
 add_executable(dfu_proto_tests
     test_ap.cpp
     test_api_core.cpp
+    test_ble_monitor.cpp
     test_bootloader_info.cpp
     test_captive.cpp
     test_chunk.cpp

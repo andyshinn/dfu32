@@ -30,3 +30,7 @@ CONFIG_DFU32_STATUS_LED_GPIO=2
 # The RAK19007 has only a reset button. WB_SW1 (GPIO34) is a connector pin for
 # IO modules, not a button on the base.
 CONFIG_DFU32_BUTTON_GPIO=-1
+
+# No live BLE monitor (SPEC.md §10.4): its ~14 KB doesn't fit the 4 MB layout's
+# size budget (§12.1). The 8 MB boards have it.
+# CONFIG_DFU32_BLE_MONITOR is not set

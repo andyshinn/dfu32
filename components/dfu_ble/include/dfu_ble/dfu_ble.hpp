@@ -10,6 +10,7 @@
 #include <functional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "dfu_proto/bootloader_info.hpp"
@@ -46,6 +47,45 @@ bool init();
 /// Scans for `duration_ms` and returns every advertiser seen, strongest first.
 /// Returns early, with what it has seen so far, on request_abort().
 std::vector<Advert> scan(uint32_t duration_ms);
+
+// ---- live BLE monitor support (SPEC.md §10.4.2) ----------------------------------------
+
+/// One advertising report, for the live monitor. `has_rssi` is false when
+/// NimBLE reports a device again after its scan response: `name` may then be
+/// new, but it is not another RSSI sample.
+struct Report {
+    Mac mac;
+    int rssi = 0;
+    bool has_rssi = true;
+    std::string_view name;  // valid only during the call
+    bool connectable = false;
+    bool dfu_service = false;
+};
+/// Runs on NimBLE's host task for every report of every scan (the monitor's
+/// windows, a job's target search, the one-shot scan()). Must be quick and
+/// must not call into NimBLE. nullptr turns it off.
+using ReportFn = void (*)(const Report&);
+void set_report_observer(ReportFn fn);
+
+/// Whether a target search (flash, probe, blreset) reports every advert
+/// instead of one per device: on while the monitor has viewers, so the job's
+/// scan keeps their RSSI moving (the "job feed").
+void set_search_reports_all(bool all);
+/// True while a target search scan runs.
+bool target_search_active();
+
+/// Starts one monitor scan window: active (scan requests, for names) or
+/// passive, for `duration_ms`, with duplicate filtering off and no NimBLE
+/// result list (reports go only to the observer). False if it didn't start.
+/// The caller has the radio (job::monitor_begin()).
+bool monitor_scan_start(bool active, uint32_t duration_ms);
+/// True while any scan runs.
+bool scan_running();
+/// Stops the window if it still runs and restores the settings the other
+/// scans expect. Never stop an active window early: wait for scan_running()
+/// to turn false (esp-nimble-cpp 2.6.0 crashed when an active scan was
+/// stopped while the host task handled a report).
+void monitor_scan_stop();
 
 struct LinkInfo {
     Mac address;                     // address the bootloader was reached at

@@ -172,17 +172,18 @@ A static page on GitHub Pages that flashes DFU32 over Web Serial and sets WiFi w
 - `tools/dfu32-meshcore-fetch` (release asset resolution through the GitHub API). **Implemented** as `tools/dfu32_meshcore_fetch.py`, with tests against a fake GitHub API.
 - Fix defaults from the measurements (PRN, `wifi_off_dfu`, timeouts). Release builds with debug endpoints compiled out. Tag v1.0, which also publishes the installer page.
 
-## Live BLE signal monitor (specified, scheduling open)
+## Live BLE signal monitor (console implemented; API and UI next)
 
-Specified in [SPEC §10.4](../SPEC.md#104-live-ble-signal-monitor-specified-not-yet-implemented). It can land before or after M6.
+Specified in [SPEC §10.4](../SPEC.md#104-live-ble-signal-monitor). It can land before or after M6. Done so far, in this order: the pure table with host tests, the preemptible hold in `components/job`, the `dfu_ble` scan windows and job feed, `components/monitor`, and the console `monitor`. Next: the HTTP stream, the web UI (Target view plus a signal card on the Status page), `docs/OPERATOR.md` and the bench check. 8 MB boards only (`CONFIG_DFU32_BLE_MONITOR`, off in the Feather S3 and RAK11200 profiles for the §12.1 size budget).
 
-- `dfu32_core/ble_monitor.hpp`, pure and host-tested: the 64-slot table (eviction, the target pinned and never evicted, one pinned row fed by the app MAC and MAC+1), the 128-entry name cache, the time-weighted EMA, min/max, stale and drop ages, bars, the filters with their defaults and `all`, and the NDJSON line.
-- `components/job`: a preemptible lease holder (`monitor`) that hands over to any other acquirer instead of causing a `409`, except target `PUT`/`DELETE`, which coexist with it; target changes re-pin the monitor; any credential change ends open streams: a token set (`POST /claim`), rotated, or cleared (over HTTP, on the console or with the button).
-- `dfu_ble`: make the "DFU-looking advertisers" log hint in `note()` case-insensitive too, so it agrees with `classify_dfu`.
-- `components/dfu_ble`: the monitor scan (2 s active / 28 s passive cycle, duplicate filter off, no NimBLE result list), viewer counting with the 10 s grace, and the job feed from `find_target`.
+- **Done.** `dfu32_core/ble_monitor.hpp`, pure and host-tested (`test_ble_monitor.cpp`): the 64-slot table (eviction, the target pinned and never evicted, one pinned row fed by the app MAC and MAC+1), the 128-entry name cache, the time-weighted EMA, min/max, stale and drop ages, bars, the filters with their defaults and `all`, the NDJSON line, the console table and `--plain` lines, and the console arguments.
+- **Done.** `components/job`: the monitor scans without being a holder (`monitor_begin`/`monitor_end`), and any acquirer that needs the radio stops it before going ahead instead of getting a `409`; target writes (`job::Uses::Config`) coexist with it; target changes re-pin the monitor (`config::targets_generation()`).
+- API: any credential change ends open streams: a token set (`POST /claim`), rotated, or cleared (over HTTP, on the console or with the button).
+- **Done.** `dfu_ble`: make the "DFU-looking advertisers" log hint in `note()` case-insensitive too, so it agrees with `classify_dfu`.
+- **Done.** `components/dfu_ble`: the monitor scan windows (duplicate filter off, no NimBLE result list), the report observer, and the job feed from `find_target`. `components/monitor`: the 2 s active / 28 s passive cycle, viewer counting with the 10 s grace, the 1 s tick.
 - `components/api`: `GET /api/v1/ble/monitor` (stream and `?once=1`) on its own task with async requests, at most 2 streams, 10 minutes each.
-- UI: the Target view's scan section becomes the live list (filters in the browser, the target pinned with a sparkline, pause when hidden).
-- Console: `monitor` (a refreshed table, `--plain`, the same filter switches).
+- UI: the Target view's scan section becomes the live list (filters in the browser, the target pinned with a sparkline, pause when hidden), and the Status page gets a signal card for the target.
+- **Done.** Console: `monitor` (a refreshed table, `--plain`, the same filter switches).
 - `docs/OPERATOR.md` (using it to place the box, and a Home Assistant `rest` sensor on `?once=1` polling every 10 s) and a bench check in `docs/BENCH.md`.
 - **Done when:** with a repeater in `start ota` mode, the UI, `curl -N` and the console all show it with live RSSI; moving it shows in the smoothed value within a few seconds; starting a flash from another tab takes the radio at once, and the monitor shows the job's scan, then resumes after the run.
 

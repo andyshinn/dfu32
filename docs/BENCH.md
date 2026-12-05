@@ -77,7 +77,21 @@ It replies `OK - mac: XX:XX:XX:XX:XX:XX` and advertises as e.g. `RAK4631_OTA`. S
 dfu32> target XX:XX:XX:XX:XX:XX
 ```
 
-To pick the repeater from a list instead, run `scan` and look for the `*_OTA` name.
+To pick the repeater from a list instead, run `scan` and look for the `*_OTA` name, or watch the live list with `monitor` (below).
+
+### Live signal: `monitor` (SPEC §10.4)
+
+On the 8 MB boards only (Feather V2, N16R8, QuinLED ESP32, XIAO ESP32S3 and C5): the 4 MB Feather S3 and RAK11200 builds leave it out for space.
+
+`monitor` redraws a table every second until Ctrl+C: signal bars, smoothed dBm (5 s average), latest, min/max, last seen, address type, DFU guess (`app` for `*_OTA`, `boot` for a bootloader), address and name. The target is pinned on top and marked `*`. By default it shows only DFU-looking devices at −90 dBm or better; `--any`, `--min-rssi <dBm>|off`, `--match <text>` and `--all` change that, and `--plain` prints timestamped `key=value` lines for a log instead.
+
+Bench check (console):
+
+1. With the repeater in `start ota` mode and set as the target, run `monitor`. Within 2–3 s its row is on top with `[target]` and the `*_OTA` name. With `--any`, other devices nearby show too.
+2. Move the repeater (or DFU32's antenna) and watch AVG follow within a few seconds while RSSI jumps around. Note the values at the spot where DFU32 will live: they are the numbers for the bars calibration (OPEN_QUESTIONS 15).
+3. Leave `monitor` running and start a flash from the API or the web UI. The footer changes to "showing the scan of job AWAITING_TARGET" while the job searches, the row moves to `[target, MAC+1]` after the buttonless jump, and it says "radio busy: job DFU_RUNNING" during the transfer. The flash must not take longer to find the target than without `monitor` (at most 2 s more, while an active window ends). After the run the footer is back to `scanning`.
+4. Ctrl+C stops `monitor` and nothing else (a running job carries on). The monitor stops scanning 10 s later (log line `monitor stopped`).
+5. On the Feather V2 (classic ESP32), check that the web UI stays usable while `monitor` runs (OPEN_QUESTIONS 15).
 
 ## 3. Probe: the frame-size test (non-destructive)
 

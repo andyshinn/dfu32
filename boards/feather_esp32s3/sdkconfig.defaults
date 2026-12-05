@@ -20,3 +20,7 @@ CONFIG_DFU32_NEOPIXEL_GPIO=33
 CONFIG_DFU32_NEOPIXEL_POWER_GPIO=21
 CONFIG_DFU32_STATUS_LED_GPIO=13
 CONFIG_DFU32_BUTTON_GPIO=0
+
+# No live BLE monitor (SPEC.md §10.4): its ~14 KB doesn't fit the 4 MB layout's
+# size budget (§12.1). The 8 MB boards have it.
+# CONFIG_DFU32_BLE_MONITOR is not set
